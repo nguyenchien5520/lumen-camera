@@ -78,6 +78,7 @@ svg{width:22px;height:22px;stroke:currentColor;fill:none;stroke-width:1.6;stroke
 #shutter i{width:64px;height:64px;border-radius:50%;background:#fff;transition:all .22s cubic-bezier(.2,.8,.2,1)}
 #shutter:active i{transform:scale(.88)}
 #shutter.video i{background:#ff453a}
+#shutter.busy{border-color:var(--gold);animation:pulse .8s infinite}
 #shutter.recording i{width:30px;height:30px;border-radius:8px}
 #flip{width:50px;height:50px;border-radius:50%;display:flex;align-items:center;justify-content:center;transition:transform .5s}
 #flip.spin{transform:rotate(180deg)}
@@ -173,7 +174,7 @@ const raw=$('raw'), view=$('view');
  exp: phơi sáng EV, con: tương phản, sat: bão hoà, temp: ấm/lạnh, tint: xanh lá/tím,
  fade: nâng điểm đen, sh/hi: màu phủ vùng tối/sáng, vig: tối góc, grain: hạt phim, bw: đen trắng */
 const LOOKS=[
- {n:'GỐC',d:'Màu tự nhiên',sw:['#9aa3ad','#d6c7b0']},
+ {n:'TỰ NHIÊN',d:'Màu thật, rõ nét',con:.08,sat:1.06,sw:['#9aa3ad','#d6c7b0']},
  {n:'TRONG TRẺO',d:'Sáng, sạch, trong',exp:.12,con:.12,sat:1.08,temp:-.08,hi:[0,.01,.02],sw:['#bfe3ff','#fff4e0']},
  {n:'SỐNG ĐỘNG',d:'Màu rực, tương phản',con:.3,sat:1.38,vig:.18,sw:['#ff5f6d','#ffc371']},
  {n:'ĐIỆN ẢNH',d:'Xanh ngọc & cam',con:.35,sat:1.05,sh:[-.03,.025,.07],hi:[.07,.025,-.04],vig:.38,fade:.02,grain:.025,sw:['#0f4c5c','#f4a259']},
@@ -196,10 +197,12 @@ const st={facing:'environment',stream:null,track:null,audio:null,look:0,ev:0,tim
 /* ---------- WebGL ---------- */
 const VS=`attribute vec2 p;varying vec2 v;void main(){v=vec2(p.x*.5+.5,.5-p.y*.5);gl_Position=vec4(p,0,1);}`;
 const FS=`precision highp float;varying vec2 v;uniform sampler2D t;uniform vec4 rect;uniform float mir,ex,con,sat,temp,tint,fade,vig,grain,bw,seed;
-uniform vec3 sh,hi;uniform vec2 res;
+uniform vec3 sh,hi;uniform vec2 res,px;uniform float sharp;
 float hash(vec2 p){return fract(sin(dot(p,vec2(12.9898,78.233)))*43758.5453);}
 void main(){vec2 uv=v;if(mir>.5)uv.x=1.-uv.x;
- vec3 c=texture2D(t,rect.xy+uv*rect.zw).rgb;
+ vec2 q=rect.xy+uv*rect.zw;vec3 c=texture2D(t,q).rgb;
+ if(sharp>0.){vec3 b=(texture2D(t,q+vec2(px.x,0.)).rgb+texture2D(t,q-vec2(px.x,0.)).rgb+texture2D(t,q+vec2(0.,px.y)).rgb+texture2D(t,q-vec2(0.,px.y)).rgb)*.25;
+  c=clamp(c+(c-b)*sharp,0.,1.);}
  c=pow(c,vec3(2.2));c*=exp2(ex);c=pow(clamp(c,0.,1.),vec3(1./2.2));
  c+=vec3(temp*.07,tint*.04,-temp*.07);
  c=clamp(c,0.,1.);
@@ -224,7 +227,7 @@ function makeGL(canvas,keep){
   const tex=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,tex);
   [gl.TEXTURE_WRAP_S,gl.TEXTURE_WRAP_T].forEach(k=>gl.texParameteri(gl.TEXTURE_2D,k,gl.CLAMP_TO_EDGE));
   gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
-  const U={};['rect','mir','ex','con','sat','temp','tint','fade','vig','grain','bw','seed','sh','hi','res'].forEach(k=>U[k]=gl.getUniformLocation(pr,k));
+  const U={};['rect','mir','ex','con','sat','temp','tint','fade','vig','grain','bw','seed','sh','hi','res','px','sharp'].forEach(k=>U[k]=gl.getUniformLocation(pr,k));
   return {gl,draw(src,rect,look,mirror,seed,vp){
     gl.clearColor(0,0,0,1);gl.viewport(0,0,canvas.width,canvas.height);gl.clear(gl.COLOR_BUFFER_BIT);
     vp=vp||[0,0,canvas.width,canvas.height];gl.viewport(vp[0],canvas.height-vp[1]-vp[3],vp[2],vp[3]);
@@ -234,6 +237,8 @@ function makeGL(canvas,keep){
     gl.uniform1f(U.temp,L.temp||0);gl.uniform1f(U.tint,L.tint||0);gl.uniform1f(U.fade,L.fade||0);
     gl.uniform1f(U.vig,L.vig||0);gl.uniform1f(U.grain,L.grain||0);gl.uniform1f(U.bw,L.bw||0);gl.uniform1f(U.seed,seed);
     gl.uniform3fv(U.sh,L.sh||[0,0,0]);gl.uniform3fv(U.hi,L.hi||[0,0,0]);gl.uniform2f(U.res,vp[2],vp[3]);
+    const sw=src.videoWidth||src.width||1,shh=src.videoHeight||src.height||1;gl.uniform2f(U.px,1/sw,1/shh);
+    gl.uniform1f(U.sharp,L.sharp??(sw*rect[2]<vp[2]*1.2?.55:.3));
     gl.drawArrays(gl.TRIANGLE_STRIP,0,4);}};
 }
 const preview=makeGL(view,false);
@@ -256,7 +261,7 @@ function geom(){
   return {W,H,pr,f:{x:fx,y:fy,w:fw,h:fh},cap:[pr[0]+fx/W*pw,pr[1]+fy/H*ph,fw/W*pw,fh/H*ph],capPx:[fw/W*pw*vw,fh/H*ph*vh]};
 }
 function layout(){
-  const g=geom(),f=g.f,dpr=Math.min(devicePixelRatio||1,2);
+  const g=geom(),f=g.f,dpr=Math.min(devicePixelRatio||1,2.5);
   if(view.width!==Math.round(g.W*dpr)){view.width=Math.round(g.W*dpr);view.height=Math.round(g.H*dpr)}
   Object.assign($('frame').style,{left:f.x+'px',top:f.y+'px',width:f.w+'px',height:f.h+'px'});
   $('shT').style.top=0;$('shT').style.height=f.y+'px';
@@ -267,12 +272,13 @@ addEventListener('resize',layout);
 
 /* ---------- Vòng lặp hiển thị ---------- */
 let gCache=null;
-let dirty=true;
+let dirty=true,newFrame=true;const hasVFC='requestVideoFrameCallback' in HTMLVideoElement.prototype;
+function vfc(){newFrame=true;raw.requestVideoFrameCallback(vfc)}
 function loop(){
   if(preview){
-    if(st.still){if(dirty){gCache=gCache||layout();const d=Math.min(devicePixelRatio||1,2),f=gCache.f;
+    if(st.still){if(dirty){gCache=gCache||layout();const d=Math.min(devicePixelRatio||1,2.5),f=gCache.f;
       preview.draw(st.still,[0,0,1,1],LOOKS[st.look],false,7,[f.x*d,f.y*d,f.w*d,f.h*d].map(Math.round));dirty=false}}
-    else if(raw.readyState>=2&&st.track){gCache=gCache||layout();
+    else if(raw.readyState>=2&&st.track&&(newFrame||!hasVFC)){newFrame=false;gCache=gCache||layout();
       preview.draw(raw,gCache.pr,LOOKS[st.look],st.facing==='user',(performance.now()/40|0)%97);}
   }
   requestAnimationFrame(loop);
@@ -286,6 +292,13 @@ function cameraBlockedByFrame(){
   try{const pp=document.permissionsPolicy||document.featurePolicy;if(pp?.allowsFeature&&!pp.allowsFeature('camera'))return true}catch{}
   return false;
 }
+// Chọn camera chính: trên Android, "camera2 0" là cảm biến chính phía sau, "camera2 1" là camera trước
+async function mainCamera(){
+  try{const ds=(await navigator.mediaDevices.enumerateDevices()).filter(d=>d.kind==='videoinput'&&d.label);
+    const want=st.facing==='user'?/front|trước|user/i:/back|sau|environment|rear/i;
+    const c=ds.filter(d=>want.test(d.label)).sort((a,b)=>(+(a.label.match(/camera2? ?(\d+)/i)||[0,99])[1])-(+(b.label.match(/camera2? ?(\d+)/i)||[0,99])[1]));
+    return c[0]?.deviceId||null}catch{return null}
+}
 async function start(){
   if(st.still)return;
   $('msg').style.display='none';
@@ -294,7 +307,9 @@ async function start(){
     msg('<p>Trang này đang mở trong khung xem của Claude, nơi trình duyệt <b>không cho phép mở camera trực tiếp</b>.</p><p>Bạn vẫn dùng được Lumen: bấm nút bên dưới để chụp bằng camera điện thoại, rồi vuốt chọn màu và lưu ảnh ngay tại đây.</p>','Lý do kỹ thuật: khung trang không có quyền "camera".');return}
   if(!window.isSecureContext||!navigator.mediaDevices?.getUserMedia){
     msg('<p>Trình duyệt chỉ cho mở camera trực tiếp khi trang được mở qua địa chỉ <b>https://</b>. Mở file trực tiếp trên điện thoại sẽ bị chặn.</p><p>Bạn vẫn có thể chụp bằng camera điện thoại rồi chỉnh màu bằng Lumen.</p>','Lý do kỹ thuật: trang không ở chế độ bảo mật (secure context).');return}
-  const tries=[{facingMode:{ideal:st.facing},width:{ideal:4032},height:{ideal:3024},frameRate:{ideal:30}},{facingMode:{ideal:st.facing}},true];
+  const hi={width:{ideal:1920},height:{ideal:1440},frameRate:{ideal:30}};
+  const tries=[{facingMode:{ideal:st.facing},...hi},{facingMode:{ideal:st.facing}},true];
+  const main=await mainCamera();if(main)tries.unshift({deviceId:{exact:main},...hi});
   let err;
   for(const v of tries){try{st.stream=await navigator.mediaDevices.getUserMedia({video:v,audio:false});err=null;break}catch(e){err=e;if(e.name==='NotAllowedError'||e.name==='SecurityError')break}}
   if(err){
@@ -306,9 +321,12 @@ async function start(){
     return}
   raw.srcObject=st.stream;st.track=st.stream.getVideoTracks()[0];
   await raw.play().catch(()=>{});
+  if(hasVFC&&!st.vfcOn){st.vfcOn=1;raw.requestVideoFrameCallback(vfc)}
   await new Promise(r=>raw.videoWidth?r():raw.onloadedmetadata=r);
   const caps=st.track.getCapabilities?.()||{};
   st.hwZoom=caps.zoom&&caps.zoom.max>1?caps.zoom:null;
+  const auto={};for(const k of['focusMode','exposureMode','whiteBalanceMode'])if(caps[k]?.includes?.('continuous'))auto[k]='continuous';
+  if(Object.keys(auto).length)try{await st.track.applyConstraints({advanced:[auto]})}catch{}
   $('bTorch').style.display=caps.torch?'flex':'none';st.torch=false;$('bTorch').classList.remove('on');
   raw.style.transform=(!preview&&st.facing==='user')?'scaleX(-1)':'';
   buildZoom();await setZoom(1);relayout();
@@ -409,8 +427,9 @@ $('shutter').onclick=async()=>{
     await countdown();
     const g=geom();let w=Math.round(g.capPx[0]),h=Math.round(g.capPx[1]);
     $('blink').classList.remove('go');void $('blink').offsetWidth;$('blink').classList.add('go');navigator.vibrate?.(12);
-    let blob;
-    if(preview){
+    let blob=preview?await fullResShot(g):null;
+    if(blob){}
+    else if(preview){
       if(!capture)capture=makeGL(capCanvas,true);
       const mx=capture.gl.getParameter(capture.gl.MAX_TEXTURE_SIZE);const k=Math.min(1,mx/Math.max(w,h));
       capCanvas.width=Math.round(w*k);capCanvas.height=Math.round(h*k);
@@ -426,6 +445,30 @@ $('shutter').onclick=async()=>{
   }finally{busy=false}
 };
 
+// Ảnh độ phân giải đầy đủ từ cảm biến (ImageCapture.takePhoto), rồi áp màu và cắt theo khung
+async function fullResShot(g){
+  if(!('ImageCapture' in window)||!st.track)return null;
+  $('shutter').classList.add('busy');
+  try{
+    const ic=new ImageCapture(st.track);let opts={};
+    try{const pc=await ic.getPhotoCapabilities();if(pc.imageWidth?.max)opts={imageWidth:pc.imageWidth.max,imageHeight:pc.imageHeight.max}}catch{}
+    const jpg=await Promise.race([ic.takePhoto(opts),sleep(5000).then(()=>null)]);
+    if(!jpg)return null;
+    let bmp=await createImageBitmap(jpg,{imageOrientation:'from-image'});
+    const vw=raw.videoWidth,vh=raw.videoHeight;
+    if((bmp.width>bmp.height)!==(vw>vh)&&Math.abs(bmp.width/bmp.height-1)>.05)return null; // hướng ảnh khác khung xem: dùng cách cũ
+    if(!capture)capture=makeGL(capCanvas,true);
+    const mx=capture.gl.getParameter(capture.gl.MAX_TEXTURE_SIZE);
+    if(Math.max(bmp.width,bmp.height)>mx){const k=mx/Math.max(bmp.width,bmp.height);bmp=await createImageBitmap(bmp,{resizeWidth:Math.round(bmp.width*k),resizeHeight:Math.round(bmp.height*k),resizeQuality:'high'})}
+    const pw=bmp.width,ph=bmp.height,av=vw/vh,ap=pw/ph;
+    let r=[0,0,1,1];if(ap>av){const w=av/ap;r=[(1-w)/2,0,w,1]}else{const h=ap/av;r=[0,(1-h)/2,1,h]}
+    const c=g.cap,rect=[r[0]+c[0]*r[2],r[1]+c[1]*r[3],c[2]*r[2],c[3]*r[3]];
+    capCanvas.width=Math.round(rect[2]*pw);capCanvas.height=Math.round(rect[3]*ph);
+    capture.draw(bmp,rect,LOOKS[st.look],st.facing==='user',Math.random()*99);
+    return await new Promise(res=>capCanvas.toBlob(res,'image/jpeg',.95));
+  }catch(e){console.warn('takePhoto',e);return null}
+  finally{$('shutter').classList.remove('busy')}
+}
 async function startRec(){
   if(!window.MediaRecorder){toast('KHÔNG HỖ TRỢ QUAY');return}
   await countdown();
